@@ -1,0 +1,84 @@
+name: Build Android APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build MetroDrive APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare APK from pre-built bundle or Gradle build
+        run: |
+          mkdir -p dist
+          if [ -f "apk/MetroDrive.apk" ]; then
+            echo "Found pre-compiled APK in apk/MetroDrive.apk"
+            cp "apk/MetroDrive.apk" dist/MetroDrive-debug.apk
+          elif [ -f ".build-outputs/app-debug.apk" ]; then
+            echo "Found pre-compiled APK in .build-outputs/app-debug.apk"
+            cp ".build-outputs/app-debug.apk" dist/MetroDrive-debug.apk
+          fi
+
+      - name: Set up JDK 21 (fallback if compiling from source)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK (fallback if compiling from source)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up Gradle 9.3.1 (fallback if compiling from source)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          validate-wrappers: false
+
+      - name: Build APK from source (fallback)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" || true
+          if [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          gradle :app:assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk dist/MetroDrive-debug.apk
+
+      - name: Verify APK
+        run: ls -lh dist/MetroDrive-debug.apk
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MetroDrive-APK
+          path: dist/MetroDrive-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Latest APK to GitHub Releases
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: MetroDrive Latest APK
+          body: |
+            Готовая сборка **MetroDrive APK** для Android (`MetroDrive-debug.apk`).
+            Скачайте файл ниже и установите на телефон.
+          files: dist/MetroDrive-debug.apk
+          make_latest: true
